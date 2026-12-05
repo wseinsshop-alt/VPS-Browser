@@ -5,8 +5,10 @@ container_name='vps-browser'
 profile_volume='vps-browser-profile'
 image='jlesage/firefox:latest'
 owner_label='io.github.wseinsshop-alt.vps-browser'
+docker_install_unit='vps-browser-docker-install.service'
 port=15800
 custom_port=false
+from_windows=false
 docker_cmd=(env -u DOCKER_HOST -u DOCKER_CONTEXT docker -H unix:///var/run/docker.sock)
 
 accent='' success='' reset=''
@@ -51,6 +53,10 @@ while (( $# )); do
             usage
             exit 0
             ;;
+        --from-windows)
+            from_windows=true
+            shift
+            ;;
         *)
             fail "Неизвестный параметр $1. Используй --help."
             ;;
@@ -92,9 +98,12 @@ SOURCE
         as_root apt-get update
     fi
 
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove --no-install-recommends \
-        docker-ce docker-ce-cli containerd.io ||
-        fail 'APT не установил Docker. Проверь сообщения о пакетах выше и повтори установку.'
+    printf 'Устанавливаю пакеты Docker. Если SSH оборвётся, этот этап продолжится на VPS.\n'
+    as_root systemd-run --unit="$docker_install_unit" --collect --wait --quiet \
+        --property=Type=exec --property=RuntimeMaxSec=15min \
+        /usr/bin/env DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -o DPkg::Lock::Timeout=120 \
+        install -y --no-remove --no-install-recommends docker-ce docker-ce-cli containerd.io ||
+        fail 'APT не установил Docker. Посмотри журнал sudo journalctl -u vps-browser-docker-install -n 60 и повтори запуск.'
     as_root systemctl enable --now docker
 }
 
@@ -105,6 +114,13 @@ get_docker_version() {
 section 'VPS BROWSER  /  Установщик'
 printf 'Удалённый Firefox через SSH\n'
 [[ $(uname -s) == Linux ]] || fail 'Запусти этот установщик по SSH на Linux VPS.'
+
+if systemctl is-active --quiet "$docker_install_unit" 2>/dev/null; then
+    section 'Жду завершения установки Docker'
+    while systemctl is-active --quiet "$docker_install_unit"; do
+        sleep 2
+    done
+fi
 
 if ! command -v docker >/dev/null; then
     install_docker
@@ -165,16 +181,21 @@ for (( attempt = 1; attempt <= 60; attempt++ )); do
 done
 (( attempt <= 60 )) || fail 'Firefox не вышел в готовность. Посмотри журнал командой sudo docker logs --tail 60 vps-browser и повтори установку.'
 
+printf '\n%sГотово%s  /  Firefox слушает 127.0.0.1:%s на VPS\n' "$success" "$reset" "$port"
+if $from_windows; then
+    exit 0
+fi
+
 login=${SUDO_USER:-$(id -un)}
 [[ $login =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || login='SSH_USER'
 read -r _ _ _ ssh_port <<< "${SSH_CONNECTION:-}"
 [[ $ssh_port =~ ^[0-9]+$ ]] || ssh_port=22
 
-printf '\n%sГотово%s  /  Firefox слушает 127.0.0.1:%s на VPS\n' "$success" "$reset" "$port"
-section 'Подключение с компьютера'
-printf 'В PowerShell подставь адрес, с которым подключаешься к VPS, вместо SERVER_IP.\n\n'
+section 'Дальше работай в PowerShell на компьютере'
+printf '1. Введи exit, чтобы выйти с VPS и увидеть приглашение PS C:\\...>.\n'
+printf '2. В PowerShell запусти команду ниже, подставив адрес своего VPS вместо SERVER_IP.\n\n'
 printf '  ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -p %s -L 127.0.0.1:%s:127.0.0.1:%s %s@SERVER_IP\n\n' \
     "$ssh_port" "$port" "$port" "$login"
-printf 'Оставь окно SSH открытым и зайди на http://127.0.0.1:%s в браузере на ПК.\n' "$port"
+printf '3. Оставь окно PowerShell открытым и зайди на http://127.0.0.1:%s в браузере на ПК.\n' "$port"
 printf 'Внутри удалённого Firefox набери api.ipify.org и проверь внешний IP VPS.\n'
 printf 'Потом в том же окне открой claude.ai и пройди вход.\n'
