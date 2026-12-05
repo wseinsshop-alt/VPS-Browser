@@ -188,14 +188,26 @@ fi
 
 login=${SUDO_USER:-$(id -un)}
 [[ $login =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || login='SSH_USER'
-read -r _ _ _ ssh_port <<< "${SSH_CONNECTION:-}"
+read -r _ _ ssh_host ssh_port <<< "${SSH_CONNECTION:-}"
+if [[ ! $ssh_host =~ ^[0-9A-Fa-f:.]+$ || $ssh_host == 127.* || $ssh_host == ::1 ]]; then
+    ssh_host=SERVER_IP
+fi
 [[ $ssh_port =~ ^[0-9]+$ ]] || ssh_port=22
 
-section 'Дальше работай в PowerShell на компьютере'
-printf '1. Введи exit, чтобы выйти с VPS и увидеть приглашение PS C:\\...>.\n'
-printf '2. В PowerShell запусти команду ниже, подставив адрес своего VPS вместо SERVER_IP.\n\n'
-printf '  ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -p %s -L 127.0.0.1:%s:127.0.0.1:%s %s@SERVER_IP\n\n' \
-    "$ssh_port" "$port" "$port" "$login"
-printf '3. Оставь окно PowerShell открытым и зайди на http://127.0.0.1:%s в браузере на ПК.\n' "$port"
+section '1. На VPS выйди из SSH'
+printf '  exit\n'
+
+section '2. В PowerShell на компьютере (PS C:\\...>)'
+if [[ $ssh_host == SERVER_IP ]]; then
+    printf 'Подставь адрес своего VPS вместо SERVER_IP.\n'
+else
+    printf 'Если для входа по SSH ты использовал другой адрес, подставь его в конце команды.\n'
+fi
+printf '\n  ssh.exe -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -p %s -L 127.0.0.1:%s:127.0.0.1:%s %s@%s\n' \
+    "$ssh_port" "$port" "$port" "$login" "$ssh_host"
+
+section '3. На компьютере открой браузер'
+printf '  http://127.0.0.1:%s\n\n' "$port"
+printf 'Оставь окно PowerShell открытым.\n'
 printf 'Внутри удалённого Firefox набери api.ipify.org и проверь внешний IP VPS.\n'
 printf 'Потом в том же окне открой claude.ai и пройди вход.\n'

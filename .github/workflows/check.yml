@@ -78,7 +78,15 @@ jobs:
           container_id=$(sudo docker inspect --format '{{.Id}}' vps-browser)
           sudo docker exec vps-browser sh -c 'printf saved > /config/.smoke-test'
           sudo docker stop vps-browser
-          bash install.sh
+          setup_output=$(SSH_CONNECTION='198.51.100.20 50123 203.0.113.24 2222' bash install.sh)
+          printf '%s\n' "$setup_output"
+          grep -Fxq '  exit' <<< "$setup_output"
+          grep -Fq 'ssh.exe -NT' <<< "$setup_output"
+          grep -Fq -- "-p 2222 -L 127.0.0.1:15810:127.0.0.1:15810 $(id -un)@203.0.113.24" <<< "$setup_output"
+          if grep -Fq '198.51.100.20' <<< "$setup_output"; then
+            echo 'The connection instructions revealed the SSH client address' >&2
+            exit 1
+          fi
           test "$(sudo docker inspect --format '{{.Id}}' vps-browser)" = "$container_id"
           test "$(sudo docker exec vps-browser cat /config/.smoke-test)" = 'saved'
           test "$(sudo docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' vps-browser)" = 'unless-stopped'
