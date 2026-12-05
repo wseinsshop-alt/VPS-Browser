@@ -1,0 +1,93 @@
+name: Проверка VPS Browser
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Установка на ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Подготовить ВМ без Docker
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          sudo apt-get remove -y docker-ce docker-ce-cli
+          if command -v docker; then
+            echo 'Docker CLI is still present' >&2
+            exit 1
+          fi
+      - name: Установить и проверить Firefox
+        run: |
+          bash -n install.sh
+          bash install.sh --port 15810
+          test "$(sudo docker port vps-browser 5800/tcp)" = '127.0.0.1:15810'
+          curl --noproxy '*' -fsS http://127.0.0.1:15810/ >/dev/null
+          interface_ip=$(hostname -I | awk '{print $1}')
+          test -n "$interface_ip"
+          if curl --noproxy '*' -fsS --max-time 2 "http://$interface_ip:15810/" >/dev/null 2>&1; then
+            echo 'The web UI is reachable outside loopback' >&2
+            exit 1
+          fi
+      - name: Проверить переподключение по SSH
+        run: |
+          temp_dir=$(mktemp -d)
+          ssh-keygen -q -t ed25519 -N '' -f "$temp_dir/host"
+          ssh-keygen -q -t ed25519 -N '' -f "$temp_dir/client"
+          sudo install -d /run/sshd
+          sudo /usr/sbin/sshd -f /dev/null -h "$temp_dir/host" -p 17222 \
+            -o ListenAddress=127.0.0.1 -o "AuthorizedKeysFile=$temp_dir/client.pub" \
+            -o PasswordAuthentication=no -o UsePAM=yes
+          printf '[127.0.0.1]:17222 %s\n' "$(cat "$temp_dir/host.pub")" > "$temp_dir/known_hosts"
+          session=(ssh -S "$temp_dir/master" -p 17222 -i "$temp_dir/client"
+            -o "UserKnownHostsFile=$temp_dir/known_hosts" -o StrictHostKeyChecking=yes
+            -o BatchMode=yes -o ExitOnForwardFailure=yes)
+          destination="$USER@127.0.0.1"
+          for attempt in 1 2; do
+            "${session[@]}" -fMNT -L 127.0.0.1:15811:127.0.0.1:15810 "$destination"
+            curl --noproxy '*' -fsS http://127.0.0.1:15811/ >/dev/null
+            "${session[@]}" -O exit "$destination"
+          done
+      - name: Проверить повторную установку и сохранение профиля
+        run: |
+          container_id=$(sudo docker inspect --format '{{.Id}}' vps-browser)
+          sudo docker exec vps-browser sh -c 'printf saved > /config/.smoke-test'
+          sudo docker stop vps-browser
+          bash install.sh
+          test "$(sudo docker inspect --format '{{.Id}}' vps-browser)" = "$container_id"
+          test "$(sudo docker exec vps-browser cat /config/.smoke-test)" = 'saved'
+          test "$(sudo docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' vps-browser)" = 'unless-stopped'
+          curl --noproxy '*' -fsS http://127.0.0.1:15810/ >/dev/null
+  windows:
+    name: Подключение с Windows
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Проверить совместимость с Windows PowerShell
+        shell: powershell
+        run: |
+          $tokens = $null
+          $problems = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path .\connect.ps1).Path, [ref]$tokens, [ref]$problems
+          )
+          if ($problems.Count -gt 0) { throw ($problems -join "`n") }
+          $scriptPath = (Resolve-Path .\connect.ps1).Path
+          $output = powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -Destination 127.0.0.1 -SshPort 15812 2>&1
+          if ($LASTEXITCODE -eq 0) { throw 'Expected an SSH failure on a closed port.' }
+          if (($output -join "`n") -notmatch 'http://127\.0\.0\.1:15800') { throw ($output -join "`n") }
