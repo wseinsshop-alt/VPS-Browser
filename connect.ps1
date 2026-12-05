@@ -10,8 +10,8 @@ param(
     [switch] $Reconnect
 )
 
-$ErrorActionPreference = 'Stop'
-$ssh = Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue
+$ErrorActionPreference = 'Continue'
+$ssh = Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $ssh) {
     throw 'Включи «Клиент OpenSSH» в дополнительных компонентах Windows.'
 }
